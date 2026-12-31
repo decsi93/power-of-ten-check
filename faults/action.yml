@@ -1,0 +1,8 @@
+name: Planted faults
+description: Plants small faults in all Python code but the tests, one at a time, and fails if the tests miss one
+runs:
+  using: composite
+  steps:
+    - name: Plant faults
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/faults.py"

@@ -1,0 +1,16 @@
+name: Power of Ten
+description: Stops changes that break Holzmann's Power of Ten, in Python, Swift, Dart, shell, JavaScript and Windows batch
+inputs:
+  new-only:
+    description: Patterns, separated by spaces, for the files that may keep the violations they already have
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Check the rules
+      shell: bash
+      env:
+        NEW_ONLY: ${{ inputs.new-only }}
+      run: |
+        read -r -a patterns <<< "$NEW_ONLY"
+        python3 -I "$GITHUB_ACTION_PATH/p10.py" --new-only "${patterns[@]}"

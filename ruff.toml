@@ -1,0 +1,23 @@
+# Every rule that Ruff has, and no warnings (rule 10 of Holzmann's "The Power of Ten").
+target-version = "py312"
+line-length = 120
+extend-exclude = ["rules/checkers/p10py.py"] # a copy from the Power of Ten plugin, like the .mjs files
+lint.select = ["ALL"]
+lint.ignore = [
+    "COM812", # clashes with Ruff's own formatter
+    "CPY001", # asks for a copyright notice in every file
+    "D203", # contradicts D211
+    "D213", # contradicts D212
+    "INP001", # these are scripts, and no package
+    "S603", # flags every program that is started, safe or not
+    "S607", # git and node are taken from the PATH, because every computer has them elsewhere
+    "T201", # the report is printed
+]
+
+[lint.per-file-ignores]
+"tests/*" = [
+    "D", # the names of the tests say what they test
+    "E402", # the tests have to find p10.py first
+    "PT009", # asks for pytest's assert, but these are unittest tests
+    "PT027", # the same for assertRaises
+]

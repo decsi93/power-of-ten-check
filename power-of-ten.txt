@@ -1,0 +1,11 @@
+# Exceptions to the Power of Ten, each with the reason. See README.md.
+faults/faults.py: R2 loops over OTHER.get(type(node), ()) -- each row of the table has at most three entries
+faults/faults.py: R2 bound not shown: no comparison with a constant upper bound in the condition -- each piece of code joins the list once, and a file has a limited number
+faults/faults.py: R2 loops over ast.iter_fields(parent) -- each kind of code has a fixed, small number of fields
+faults/faults.py: R2 loops over enumerate(value) if isinstance(value, list) else [(None, val -- the list is part of a file that is already in memory
+faults/faults.py: R2 loops over pieces(tree) -- it gives each piece of one file once
+faults/faults.py: R2 loops over changed(node) -- it gives a few faults for each piece, and one for each named argument
+faults/faults.py: R2 loops over path.read_text('utf-8').splitlines() if path.is_file() else  -- the lines of one file, already in memory
+faults/faults.py: R2 range(min(folders.maxsize, len(mine) or 1)): the limit is not a visible constant -- at most one for each processor of the computer
+rules/p10.py: R7 subprocess.run(): exit code not checked (check=True) -- the caller gets the exit code, and each caller looks at it
+rules/p10.py: R7 return value of git() ignored -- git() raises an error if the command fails, and these two print nothing
