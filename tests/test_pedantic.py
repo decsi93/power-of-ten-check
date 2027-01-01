@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tokenize
 import unittest
 from pathlib import Path
 from typing import override
@@ -73,11 +74,15 @@ class OnlyNew(Repository):
     def test_new_ones_are_stopped_in_the_line_that_was_added(self) -> None:
         method = "    def setUp(self):\n        print(1)\n"
         old = "import unittest\n\n\n" + "".join(f"class {name}(unittest.TestCase):\n{method}\n\n" for name in "AB")
-        self.commit({"tests/a.py": old})
-        self.commit({"tests/a.py": old.replace("class A", f"class C(unittest.TestCase):\n{method}\n\nclass A")})
-        code, output = self.start()
-        self.assertEqual((code, set(re.findall(r"^tests/a\.py:(\d+): ", output, re.MULTILINE))), (1, {"5"}), output)
-        self.assertIn("tests/a.py:5: no-untyped-def ", output)
+        new = old.replace("class A", f"class C(unittest.TestCase):\n{method}\n\nclass A")
+        for name in ("tests/a.py", "tests/a b.py", "tests/é.py"):
+            with self.subTest(name=name):
+                self.commit({name: old})
+                self.commit({name: new})
+                code, output = self.start()
+                found = set(re.findall(r"^(tests/.+?):(\d+): ", output, re.MULTILINE))
+                self.assertEqual((code, found), (1, {(name, "5")}), output)
+                self.assertIn(f"{name}:5: no-untyped-def ", output)
 
     def test_an_edited_line_counts_as_new(self) -> None:
         self.commit({"a.py": OLD})
@@ -90,6 +95,16 @@ class OnlyNew(Repository):
     def test_a_file_without_docstring_may_get_another_first_line(self) -> None:
         self.commit({"a.py": "X = 1\n"})
         self.commit({"a.py": "Y = 1\nX = 1\n"})
+        self.expect(0, "Nothing to fix.")
+
+    def test_any_warning_about_a_file_allows_another_first_line(self) -> None:
+        names = {"colorsys.py": "A005", "a.py": "D100", "e/__init__.py": "D104", "b.py": "EXE002", "e/aB.py": "N999"}
+        self.commit({"b.py": "X = 1\n"})
+        Path("b.py").chmod(0o755)
+        self.commit(dict.fromkeys(names, "X = 1\n"))
+        code, output = self.start()
+        self.assertEqual((code, [name for name in names if f"{name}:1: {names[name]} " not in output]), (1, []), output)
+        self.commit(dict.fromkeys(names, "Y = 1\nX = 1\n"))
         self.expect(0, "Nothing to fix.")
 
     def test_any_commit_can_be_the_older_one(self) -> None:
@@ -148,9 +163,33 @@ class OnlyNew(Repository):
         self.expect(1, "Too many statements (51 > 50)")
         write("a.py", A=40, D=51, C=40)
         self.expect(0, "Nothing to fix.")
+        write("a.py", A=60, B=80)
+        self.git("mv", "a.py", "c.py")
+        write("c.py", A=51, B=61)
+        self.expect(0, "Nothing to fix.")
+        self.git("rm", "-q", "c.py")
+        write("b.py", E=62)
+        self.expect(1, "To fix:\nb.py:4: PLR0915 Too many statements (62 > 50)\n")
+        write("a.py", A=80)
         self.git("rm", "-q", "a.py")
-        write("b.py", E=52)
-        self.expect(1, "To fix:\nb.py:4: PLR0915 Too many statements (52 > 50)\n")
+        write("b.py", F=75)
+        self.expect(1, "To fix:\nb.py:4: PLR0915 Too many statements (75 > 50)\n")
+
+    def test_a_function_after_a_class_is_not_part_of_it(self) -> None:
+        text = LONG[LONG.index("def") :].replace("\n", "\n    ").rstrip()
+        late = f"if print:\n    {text}\n"
+        for first in ('class A:\n    """Do."""\n\n    def f(self) -> None:\n        """Do."""\n', "class A: f = 1\n"):
+            with self.subTest(first=first):
+                start = f'"""Say."""\n\n\n{first}\n\n'
+                self.commit({"a.py": start + late})
+                self.commit({"a.py": f"{start}{FINE[FINE.index('def') :].replace('f(', 'helper(')}\n\n{late}"})
+                self.expect(0, "Nothing to fix.")
+
+    def test_the_full_name_of_a_function(self) -> None:
+        text = "class A: x = 1\nif x:\n    # no\n    class B:\n        async def f(): pass\n\n"
+        text += "    def g():\n        def h(): pass\ndef i(): pass\n"
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+        self.assertEqual(pedantic.names(tokens), {1: "A", 4: "B", 5: "B.f", 7: "g", 8: "g.h", 9: "i"})
 
     def test_new_code_may_call_old_functions_without_types(self) -> None:
         self.commit({"a.py": OLD})
@@ -175,6 +214,22 @@ class OnlyNew(Repository):
         Path("tool").chmod(0o755)
         self.commit(files)
         self.expect(0, "Python files read: 10. Older warnings that may stay: 0", "Nothing to fix.")
+
+    def test_an_imported_file_is_not_judged_among_the_files_of_another_folder(self) -> None:
+        use = '"""Say what it does."""\n\nfrom shared import f\nfrom util import g\n\nprint(f(1), g(1))\n'
+        shared = '"""Say what it does."""\n\nfrom util import f\n\n__all__ = ["f"]\n'
+        self.commit({"util.py": FINE, "shared.py": shared, "a/util.py": FINE.replace("f(", "g("), "a/use.py": use})
+        self.expect(0, "Python files read: 4. Older warnings that may stay: 0", "Nothing to fix.")
+
+    def test_a_package_is_read_without_the_module_that_it_hides(self) -> None:
+        use = '"""Say what it does."""\n\nfrom {} import f\n\nprint(f({}))\n'
+        package = FINE.replace("int", "str").replace("x + 1", "x")
+        files = {"pkg.py": FINE, "pkg/__init__.py": package, "b.py": FINE, "b.pyi": "def f(x: str) -> str: ...\n"}
+        files |= {"util.py": FINE, "a/util.py": FINE, "a/use.py": use.format("pkg", '"a"')}
+        self.commit({**files, "pkg/use.py": use.format(".", '"a"'), "c.py": use.format("b", '"a"')})
+        self.expect(0, "Python files read: 9. Older warnings that may stay: 0", "Nothing to fix.")
+        self.commit({"pkg/use.py": use.format(".", 1), "c.py": use.format("b", 1)})
+        self.expect(1, "c.py:5: arg-type ", "pkg/use.py:5: arg-type ")
 
     def test_clean_code_and_no_code(self) -> None:
         self.commit({"a.md": "hi"})
@@ -249,6 +304,7 @@ class NoWayAround(Repository):
     def test_only_missing_packages_of_others_are_no_warning(self) -> None:
         self.commit({"a.py": '"""Say what it does."""\n\nimport numpy as np\n\nprint(np)\n', "lib/own.py": FINE})
         self.expect(0, "Nothing to fix.")
+        # mypy knows that this one has no types (import-untyped), and not only that it is missing (import-not-found)
         self.commit({"a.py": '"""Say what it does."""\n\nimport yaml\n\nprint(yaml)\n'})
         self.expect(0, "Nothing to fix.")
         self.commit({"a.py": '"""Say what it does."""\n\nfrom lib import own\n\nprint(own)\n'})

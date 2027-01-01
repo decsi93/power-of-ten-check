@@ -113,23 +113,25 @@ def module(name: str, files: set[str]) -> tuple[str, str]:
 def batches(files: list[str]) -> tuple[list[list[str]], str]:
     """Return the files in groups without two modules of one name, which mypy refuses, and the folders to import from.
 
-    Files of one folder stay together, so that each finds its neighbours and not another module of the same name.
+    Files of one folder stay together, so that each finds its neighbours and not another module of the same name. Of two
+    modules of one name in the same folder, an import finds a package before a file, and for mypy .pyi before .py. The
+    other one is read separately.
     """
     count: Counter[tuple[str, str]] = Counter()
     parts: dict[tuple[str, int], dict[str, str]] = {}
     known = set(files)
-    for name in files:
+    for name in sorted(files, key=lambda one: (Path(one).stem == "__init__", Path(one).suffix), reverse=True):
         called, folder = module(name, known)
         parts.setdefault((folder, count[folder, called]), {})[called] = name
         count[folder, called] += 1
-    groups: list[dict[str, str]] = []
-    for part in parts.values():
-        free = next((group for group in groups if not group.keys() & part.keys()), None)
+    groups: list[tuple[int, dict[str, str]]] = []
+    for (_, place), part in parts.items():
+        free = next((group for other, group in groups if other == place and not group.keys() & part.keys()), None)
         if free is None:
-            groups.append(part.copy())
+            groups.append((place, part.copy()))
         else:
             free.update(part)
-    return [list(group.values()) for group in groups], os.pathsep.join(sorted({folder for folder, _ in parts}))
+    return [list(group.values()) for _, group in groups], os.pathsep.join(sorted({folder for folder, _ in parts}))
 
 
 def mypy(folder: Path, files: list[str], minor: int) -> list[tuple[str, int, str, str]]:
@@ -138,26 +140,31 @@ def mypy(folder: Path, files: list[str], minor: int) -> list[tuple[str, int, str
     version = f"--python-version=3.{max(minor, OLDEST_FOR_MYPY)}"
     groups, path = batches(files)
     output = [ask([*MYPY, version], folder, group, {0, 1}, MYPYPATH=path) for group in groups]
-    found = set()  # a file that another one imports is read with both
+    found = []
     for line in "".join(output).splitlines():
         one = json.loads(line)
         module = re.search(r'"([^".]+)', one["message"])
         missing = one["code"] in {"import-not-found", "import-untyped"} and module and module[1] not in own
         if one["severity"] == "error" and not missing:
-            found.add((str(Path(one["file"])), int(one["line"]), str(one["code"]), str(one["message"])))
-    return sorted(found)
+            found.append((str(Path(one["file"])), int(one["line"]), str(one["code"]), str(one["message"])))
+    return found
 
 
-def names(tokens: list[tokenize.TokenInfo], lines: list[str]) -> dict[int, str]:
+def names(tokens: list[tokenize.TokenInfo]) -> dict[int, str]:
     """Return the full name of each class and function, such as "Class.method", by its line."""
     found: dict[int, str] = {}
-    outer: list[tuple[int, str]] = []
+    blocks: list[str] = []  # the open ones, each with the name of its class or function, or "" for any other
+    this = last = ""  # the same for the statement that is being read, and for the one before it
     for place, word in enumerate(tokens):
         if word.type == tokenize.NAME and word.string in {"class", "def"}:
-            row = word.start[0]
-            indent = len(lines[row - 1]) - len(lines[row - 1].lstrip())
-            outer = [*(one for one in outer if one[0] < indent), (indent, tokens[place + 1].string)]
-            found[row] = ".".join(name for _, name in outer)
+            this = tokens[place + 1].string
+            found[word.start[0]] = ".".join(name for name in [*blocks, this] if name)
+        elif word.type == tokenize.NEWLINE:
+            this, last = "", this
+        elif word.type == tokenize.INDENT:
+            blocks.append(last)
+        elif word.type == tokenize.DEDENT:
+            blocks.pop()
     return found
 
 
@@ -179,7 +186,7 @@ def prepare(folder: Path, name: str) -> tuple[list[str], dict[int, str]]:
             row, column = token.start
             changed[row - 1] = lines[row - 1][:column] + HIDES.sub(r"\1 ", lines[row - 1][column:])
     (folder / name).write_text("".join(changed), encoding)
-    return lines, names(tokens, lines)
+    return lines, names(tokens)
 
 
 def examine(repository: Path, commit: str, folder: Path, minor: int) -> Report:
@@ -230,20 +237,20 @@ def grown(now: list[Found], before: list[Found], stayed: Names) -> list[Found]:
     """Return the warnings about the size of a function that are new, or name a higher number than before.
 
     Each function is compared with itself. One that is not in both commits may have moved to another class or file, and
-    is compared with one of the same name that is gone, of the nearest size.
+    is compared with one of the same name that is gone: if possible from the same file, or else from a class of the same
+    name, or else of the nearest size.
     """
     older: dict[Key, list[Found]] = {}
     for found in before:
         older.setdefault(key(found), []).append(found)
     pairs = [
-        (found[0] != old[0], abs(size(found) - size(old)), found, old)
-        for found in now
-        for old in older.get(key(found), [])
-        if (found.path, found.name) == (old.path, old.name)
-        or not stayed & {(found.path, found.name), (old.path, old.name)}
+        (one.path != old.path, one.name != old.name, abs(size(one) - size(old)), one, old)
+        for one in now
+        for old in older.get(key(one), [])
+        if (one.path, one.name) == (old.path, old.name) or not stayed & {(one.path, one.name), (old.path, old.name)}
     ]
     match: dict[Found, Found] = {}
-    for _, _, found, old in sorted(pairs):
+    for *_, found, old in sorted(pairs):
         if found not in match and old not in match.values():
             match[found] = old
     return [found for found in now if found not in match or size(found) > size(match[found])]

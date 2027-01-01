@@ -75,9 +75,10 @@ the code.
 - If the code cannot be read, the check fails.
 
 The few rules that are off stand in `pedantic/every-rule.toml` and `pedantic/strict.ini`, each with the reason. Most of
-them contradict another rule. The other ones: new code may call an old function without types, nothing asks for
-`@override`, which needs Python 3.12, and a package from elsewhere is unknown to mypy, because the check doesn't install
-it.
+them contradict another rule. The other ones: new code may call an old function without types (`disallow_untyped_calls`),
+nothing asks for `@override`, which needs Python 3.12, and a package from elsewhere is unknown to mypy, because the check
+doesn't install it. That is also why a class may be based on one from such a package (`disallow_subclassing_any`), and a
+function may have a decorator from one (`disallow_untyped_decorators`).
 
 **What it does not see:** whether the code has the layout of Ruff's formatter, because that cannot be asked of new lines
 only.
