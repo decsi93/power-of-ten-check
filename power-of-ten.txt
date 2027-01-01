@@ -9,3 +9,4 @@ faults/faults.py: R2 loops over path.read_text('utf-8').splitlines() if path.is_
 faults/faults.py: R2 range(min(folders.maxsize, len(mine) or 1)): the limit is not a visible constant -- at most one for each processor of the computer
 rules/p10.py: R7 subprocess.run(): exit code not checked (check=True) -- the caller gets the exit code, and each caller looks at it
 rules/p10.py: R7 return value of git() ignored -- git() raises an error if the command fails, and these two print nothing
+pedantic/pedantic.py: R2 loops over ast.walk(tree) -- it gives each piece of one file once, and a file that is too long is refused before

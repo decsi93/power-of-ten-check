@@ -4,7 +4,7 @@ Usage:  python3 pedantic.py [--base COMMIT] [--python VERSION]
 
 It reads the commit HEAD of the repository in the current folder, never runs its code, and asks Ruff with every rule
 (every-rule.toml) and mypy at its strictest (strict.ini). The repository's own settings don't count, and neither do
-comments that hide a warning.
+comments that hide a warning. Whatever makes mypy skip code is a warning itself.
 
 Warnings that the commit --base (the first parent of HEAD if not given) has too may stay, also when the code has moved.
 A line that is edited counts as new. A function that is too long or too complex may shrink but not grow.
@@ -15,6 +15,7 @@ Exit code: 0 nothing new, 1 the change has to be fixed, 2 the check itself did n
 """
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -24,7 +25,7 @@ import tokenize
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeGuard
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "rules"))
 from p10 import MAX_BYTES, CheckError, base_of, export, git, language_of, run
@@ -41,6 +42,9 @@ LINE_TOO_LONG = "E501"  # says "(130 > 120)" too, but a line that is edited has 
 SIZE = re.compile(r"\((\d+) > \d+\)")  # as in "Too many branches (13 > 12)"
 # Comments for mypy and isort. Ruff itself has an option that turns off all the others.
 HIDES = re.compile(r"(#[ \t]*(?:(?:ruff[ \t]*:[ \t]*)?isort|mypy|type(?=[ \t]*:[ \t]*ignore))[ \t]*):")
+DECIDED = frozenset({"MYPY", "PY2", "PY3", "TYPE_CHECKING"})  # names whose value mypy thinks it knows
+UNTYPED = "mypy does not read a function with `no_type_check`"
+ONE_SIDE = "mypy skips code because of this condition: use `hasattr`, or give the condition a name in a line of its own"
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 MAX_OUTPUT = 200_000_000  # characters that a tool may print
 Key = tuple[str, str, str]
@@ -172,8 +176,42 @@ def names(tokens: list[tokenize.TokenInfo]) -> dict[int, str]:
     return found
 
 
-def prepare(folder: Path, name: str) -> tuple[list[str], dict[int, str]]:
-    """Take the effect from every comment that hides a warning. Return the lines as they were, and the names in them.
+def decided(word: ast.AST) -> TypeGuard[ast.expr]:
+    """Tell whether mypy thinks it knows the value of this part of a condition."""
+    match word:
+        case ast.Name(id=name) | ast.Attribute(attr=name) if name in DECIDED:
+            return True
+        case ast.Attribute(value=ast.Name(id="sys"), attr="platform" | "version_info"):
+            return True
+        case _:
+            return False
+
+
+def skips(tree: ast.Module) -> dict[int, str]:
+    """Return a message for each line that can make mypy skip code, because mypy itself says nothing about that.
+
+    `if TYPE_CHECKING:` without `else` is no such line: mypy reads all of it.
+    """
+    found: dict[int, str] = {}
+    for node in ast.walk(tree):
+        tests: list[ast.expr] = []
+        match node:
+            case ast.Name(id="no_type_check") | ast.Attribute(attr="no_type_check") | ast.alias(name="no_type_check"):
+                found[node.lineno] = UNTYPED
+            case ast.If(test=ast.Name(id="TYPE_CHECKING") | ast.Attribute(attr="TYPE_CHECKING"), orelse=[]):
+                continue
+            case ast.If(test=test) | ast.Assert(test=test) | ast.match_case(guard=ast.expr() as test):
+                tests = [test]
+            case ast.BoolOp(values=tests):
+                pass
+        found |= {word.lineno: ONE_SIDE for test in tests for word in ast.walk(test) if decided(word)}
+    return found
+
+
+def prepare(folder: Path, name: str) -> tuple[list[str], dict[int, str], dict[int, str]]:
+    """Take the effect from every comment that hides a warning.
+
+    Return the lines as they were, the names in them, and what makes mypy skip code.
 
     A file in another encoding becomes UTF-8: Ruff reads nothing else, and mypy reads that whatever the file says.
     """
@@ -184,7 +222,8 @@ def prepare(folder: Path, name: str) -> tuple[list[str], dict[int, str]]:
         with tokenize.open(folder / name) as file:
             lines = file.readlines()
         tokens = list(tokenize.generate_tokens(iter(lines).__next__))
-    except (SyntaxError, tokenize.TokenError) as error:
+        tree = ast.parse("".join(lines), name)
+    except (SyntaxError, tokenize.TokenError, RecursionError, MemoryError) as error:
         message = f"{name} is not valid Python: {error}"
         raise CheckError(message) from error
     changed = lines.copy()
@@ -193,7 +232,7 @@ def prepare(folder: Path, name: str) -> tuple[list[str], dict[int, str]]:
             row, column = token.start
             changed[row - 1] = lines[row - 1][:column] + HIDES.sub(r"\1 ", lines[row - 1][column:])
     (folder / name).write_text("".join(changed), "utf-8")
-    return lines, names(tokens)
+    return lines, names(tokens), skips(tree)
 
 
 def examine(repository: Path, commit: str, folder: Path, minor: int) -> Report:
@@ -204,9 +243,10 @@ def examine(repository: Path, commit: str, folder: Path, minor: int) -> Report:
     if not files:
         return Report(0, [], set())
     known = {name: prepare(folder, name) for name in files}
+    skipped = [(name, line, "skipped-code", message) for name in files for line, message in known[name][2].items()]
     found = []
-    for path, line, code, message in ruff(folder, files, minor) + mypy(folder, files, minor):
-        lines, called = known[path]
+    for path, line, code, message in ruff(folder, files, minor) + mypy(folder, files, minor) + skipped:
+        lines, called, _ = known[path]
         source = lines[line - 1].strip() if 0 < line <= len(lines) else ""
         found.append(Found(path, line, code, message, source, called.get(line, "")))
     return Report(len(files), found, {(path, name) for path in files for name in known[path][1].values()})

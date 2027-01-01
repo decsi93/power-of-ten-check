@@ -340,6 +340,49 @@ class NoWayAround(Repository):
                 self.git("rm", "-q", "a.py")
                 self.commit({})
 
+    def test_code_that_mypy_skips_is_a_warning(self) -> None:
+        wrong = 'def f(x: int) -> int:\n    return x + "a"\n'
+        block = wrong.replace("\n", "\n    ").rstrip()
+        start = "import sys\nimport typing\nfrom typing import TYPE_CHECKING, no_type_check\n\nX = 1\n"
+        for hides in (
+            f"@no_type_check\n{wrong}",
+            f"@typing.no_type_check\n{wrong}",
+            f"from typing import no_type_check as same\n\n\n@same\n{wrong}",
+            f"if not TYPE_CHECKING:\n    {block}\n",
+            f"if typing.TYPE_CHECKING:\n    X = 2\nelse:\n    {block}\n",
+            f"if X:\n    X = 2\nelif not typing.TYPE_CHECKING:\n    {block}\n",
+            f"MYPY = False\nif not MYPY:\n    {block}\n",
+            f"PY2 = False\nif PY2:\n    {block}\n",
+            f"PY3 = True\nif not PY3:\n    {block}\n",
+            f'if sys.platform == "linux":\n    {block}\n',
+            f'if sys.platform.startswith("win"):\n    {block}\n',
+            f"if sys.version_info[:2] >= (3, 13):\n    {block}\n",
+            f'assert sys.platform == "linux"\n\n\n{wrong}',
+            'X = not TYPE_CHECKING and X + "a"\n',
+            'X = (\n    X\n    or (sys.platform == "linux" and X + "a")\n)\n',
+            f"if (\n    X\n    and not TYPE_CHECKING\n):\n    {block}\n",
+            'match X:\n    case _ if not TYPE_CHECKING:\n        X += "a"\n',
+        ):
+            with self.subTest(hides=hides):
+                self.commit({"a.py": start})
+                self.commit({"a.py": start + hides})
+                code, output = self.start("--python", "3.10")
+                self.assertEqual((code, output.count(" skipped-code "), " operator " in output), (1, 1, False), output)
+
+    def test_conditions_that_hide_nothing_from_mypy(self) -> None:
+        code = '"""Say what it does."""\n\nimport os\nimport sys\nimport typing\nfrom typing import TYPE_CHECKING\n\n'
+        code += "if TYPE_CHECKING:\n    from pathlib import Path\n"
+        code += "if typing.TYPE_CHECKING:\n    from argparse import Namespace\n\n"
+        code += 'LINUX = sys.platform == "linux"\n\n\n'
+        code += 'def f(path: "Path", given: "Namespace") -> int:\n    """Say how many."""\n'
+        code += '    if given.platform == "linux":\n        return 0\n'
+        code += '    if LINUX and hasattr(os, "sched_getaffinity"):\n        return len(os.sched_getaffinity(0))\n'
+        code += "    return len(path.parts)\n"
+        self.commit({"a.py": code})
+        self.expect(0, "Nothing to fix.")
+        self.commit({"a.py": code.replace("len(path.parts)", "path").replace("len(os", 'b"" + len(os')})
+        self.expect(1, "a.py:21: operator ", "a.py:22: return-value ")
+
     def test_strings_stay_as_they_are(self) -> None:
         code = '"""Say it."""\n\nfrom typing import Literal\n\nX: Literal["# {0}: {1}"] = "# {0}  {1}"  # hi\n'
         self.commit({"a.py": code.format("type", "ignore")})
@@ -364,7 +407,11 @@ class NoWayAround(Repository):
         self.commit({"a.py": "def f(:\n"})
         self.expect(2, "nothing is known about the code: a.py is not valid Python: ")
         self.commit({"a.py": "def f() -> int:\n    return = 1\n"})
-        self.expect(2, "nothing is known about the code: mypy failed: ", '"file": "a.py", "line": 2')
+        self.expect(2, "nothing is known about the code: a.py is not valid Python: ", "line 2")
+        for deep in ("a" + ".b" * 100_000, "-" * 100_000 + "1"):
+            with self.subTest(deep=deep[:3]):
+                self.commit({"a.py": f"x = {deep}\n"})
+                self.expect(2, "nothing is known about the code: a.py is not valid Python: ")
 
     def test_too_much_to_read_stops_the_check(self) -> None:
         self.commit({"a.py": FINE})

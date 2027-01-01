@@ -72,6 +72,9 @@ the code.
 
 - A warning that was there before may stay, also when the code moves. A line that is edited counts as new.
 - A function that is too long or too complex may shrink but not grow.
+- Whatever makes mypy skip code is a warning itself: `no_type_check`, and a condition with `sys.platform`,
+  `sys.version_info` or `TYPE_CHECKING`. Only `if TYPE_CHECKING:` without `else` may stay. Instead, use `hasattr`, or give
+  the condition a name first (`LINUX = sys.platform == "linux"`): then mypy reads both sides.
 - If the code cannot be read or a tool crashes, the check fails.
 
 The few rules that are off stand in `pedantic/every-rule.toml` and `pedantic/strict.ini`, each with the reason. Most of
@@ -81,7 +84,7 @@ doesn't install it. That is also why a class may be based on one from such a pac
 function may have a decorator from one (`disallow_untyped_decorators`).
 
 **What it does not see:** whether the code has the layout of Ruff's formatter, because that cannot be asked of new lines
-only.
+only; and a mistake that is added to code that mypy already skipped before the change.
 
 ## Planted faults
 
