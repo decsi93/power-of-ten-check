@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -74,6 +75,36 @@ SOUND = {
     "js": '"use strict";\nfunction f(x) {\n  return x + 1;\n}\nconsole.log(f(1));\n',
     "bat": '@echo off\ncd /d "C:\\a" || exit /b 1\npython main.py\n',
 }
+HIDES_A_WARNING = (
+    "noqa",
+    "NOQA",
+    "NoQA: F401",
+    "ruff: noqa",
+    "flake8: noqa",
+    "ruff: disable[F401]",
+    "ruff: ignore[F401]",
+    "ruff: file-ignore[F401]",
+    "type: ignore[assignment]",
+    "pyright: ignore",
+    "pylint: disable=eval-used",
+    "mypy: ignore-errors",
+    "mypy: ignore_errors=True",
+    "mypy: IGNORE-ERRORS",
+    "mypy: no-ignore-errors=False",
+    "mypy: ignore_errors=False, ignore-errors",
+    "mypy: disable-error-code=no-any-return",
+    "mypy: warn-return-any, disable-error-code=assignment",
+    "nosec",
+)
+HIDES_NOTHING = (
+    "ruff: enable[F401]",
+    "ruff finds nothing to ignore here",
+    "mypy: enable-error-code=ignore-without-code",
+    "mypy: ignore_errors=False",
+    "mypy: warn-return-any, ignore-errors = off",
+    "mypy: no-ignore-errors",
+    "type: int",
+)
 WORKFLOW = """on: push
 jobs:
   a:
@@ -136,6 +167,18 @@ class EveryLanguage(Repository):
     def test_sound_code(self) -> None:
         self.commit(**{f"code_DOT_{ending}": code for ending, code in SOUND.items()}, a_DOT_md="hi")
         self.expect(0, "Files read: Batch 1, JavaScript 1, Python 1, Shell 1, Swift, Dart 2")
+
+    def test_python_comments_that_hide_a_warning(self) -> None:
+        self.commit(a_DOT_py="".join(f"print(1)  # {text}\n" for text in (*HIDES_A_WARNING, *HIDES_NOTHING)))
+        code, output = self.start()
+        found = [int(line) for line in re.findall(r"^a\.py:(\d+): R10: ", output, re.MULTILINE)]
+        self.assertEqual((code, found), (1, list(range(1, len(HIDES_A_WARNING) + 1))), output)
+
+    def test_a_very_long_comment_takes_no_longer_than_others(self) -> None:
+        text = "mypy:#" * 50_000
+        self.commit(a_DOT_py=f"print(1)  # {text}\n")
+        with mock.patch.object(p10, "TIMEOUT", 20):
+            self.expect(0, "Nothing to fix")
 
     def test_javascript_in_workflows(self) -> None:
         self.commit(_DOT_github__workflows__a_DOT_yml=WORKFLOW.replace("{code}", "return x + 1;"))

@@ -41,8 +41,12 @@ TRY = (ast.Try, getattr(ast, "TryStar", ast.Try))    # Python 3.11+
 
 CONSTANT = re.compile(r"_{0,2}[A-Z][A-Z0-9_]*\Z")
 CHECK_CALL = re.compile(r"_?(?:assert\w*|check|ensure|require|invariant|verify)_?\Z")
-SILENCER = re.compile(r"#\s*(noqa|type:\s*ignore|pylint:\s*disable|pyright:\s*ignore|"
-                      r"mypy:\s*ignore-errors|nosec|ruff:\s*noqa)")
+SILENCER = re.compile(r"#\s*(type:\s*ignore|pyright:\s*ignore|"
+                      r"(?:(?:ruff|flake8):\s*)?(?i:noqa)|ruff:\s*(?:disable|ignore|file-ignore)\b|"
+                      r"pylint:\s*disable|nosec)")
+MYPY = re.compile(r"#\s*[m]ypy:(.*)")    # the brackets keep the search in tests.yml from finding this line
+MYPY_SETTING = re.compile(r"(?<![\w-])(no[-_])?(?:ignore[-_]errors|disable[-_]error[-_]code)"
+                          r"(\s*=\s*\"?(?:false|no|off|0)(?![\w-]))?", re.I)
 HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "request"}
 SUBPROCESS = {"subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output"}
 GROWERS = {"append", "add", "extend", "insert", "update", "setdefault", "appendleft"}
@@ -794,11 +798,23 @@ def check_indirection(f, report):
             report.review(9, f.mod, node.lineno, f"{ast.unparse(node)[:60]}: {depth} levels deep, check each one")
 
 
+def silencer(comment):
+    """Return the part of a comment that hides a warning, or ""."""
+    m = SILENCER.search(comment)
+    if m:
+        return m[1]
+    settings = MYPY.search(comment)
+    for m in MYPY_SETTING.finditer(settings[1] if settings else ""):
+        if bool(m[1]) == bool(m[2]):    # "ignore-errors" and "no-ignore-errors=false" both hide errors
+            return f"mypy: {m[0]}"
+    return ""
+
+
 def check_silencers(mod, report):
     for line, text in mod.comments.items():
-        m = SILENCER.search(text)
-        if m:
-            report.violation(10, mod, line, f"'{m[1]}' silences a warning: fix the cause instead")
+        found = silencer(text)
+        if found:
+            report.violation(10, mod, line, f"'{found}' silences a warning: fix the cause instead")
 
 
 # ---------------------------------------------------------------- main

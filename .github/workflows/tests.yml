@@ -46,9 +46,13 @@ jobs:
       - name: Run mypy
         if: ${{ !cancelled() }}
         run: mypy .
+      # Bandit flags every program that is started, safe or not. The file names the ones that this tool has to start: git,
+      # Node, pytest and itself, each as a list and without a shell. One finding more or less than in the file fails the run.
       - name: Run Bandit
         if: ${{ !cancelled() }}
-        run: bandit -r . --ignore-nosec -x ./tests
+        run: |
+          found=$(bandit -r . --ignore-nosec -x ./tests -q -f custom --msg-template '{relpath} {test_id}') || [ "$?" -eq 1 ]
+          printf '%s\n' "$found" | LC_ALL=C sort | diff .github/bandit-known.txt -
       # A warning is solved in the code, not hidden. The brackets keep this line from finding itself.
       - name: Refuse comments that hide a warning
         if: ${{ !cancelled() }}
