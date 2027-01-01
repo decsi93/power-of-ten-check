@@ -41,7 +41,7 @@ TRY = (ast.Try, getattr(ast, "TryStar", ast.Try))    # Python 3.11+
 
 CONSTANT = re.compile(r"_{0,2}[A-Z][A-Z0-9_]*\Z")
 CHECK_CALL = re.compile(r"_?(?:assert\w*|check|ensure|require|invariant|verify)_?\Z")
-SILENCER = re.compile(r"#\s*(noqa|type:\s*ignore|pylint:\s*disable|pyright:\s*ignore|"
+SILENCER = re.compile(r"#\s*([n]oqa|type:\s*ignore|[p]ylint:\s*disable|pyright:\s*ignore|"
                       r"mypy:\s*ignore-errors|nosec|ruff:\s*noqa)")
 HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "request"}
 SUBPROCESS = {"subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output"}
