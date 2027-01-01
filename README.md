@@ -71,7 +71,7 @@ repository's own settings and comments for these tools don't count, and there ar
 the code.
 
 - A warning that was there before may stay, also when the code moves. A line that is edited counts as new.
-- What is too long or too complex may shrink but not grow.
+- A function that is too long or too complex may shrink but not grow.
 - If the code cannot be read, the check fails.
 
 The few rules that are off stand in `pedantic/every-rule.toml` and `pedantic/strict.ini`, each with the reason. Most of
@@ -97,11 +97,13 @@ main.py: CHUNK = 65536 -> CHUNK = 65537 -- the size of the pieces doesn't change
 
 ## On your own computer
 
-Python 3.12 or newer, and Node 18 or newer for all languages but Python and batch:
+These read the last commit, and nothing that isn't committed yet. They need Python 3.12 or newer, and Node 18 or newer
+for all languages but Python and batch:
 
 ```
 python3 rules/p10.py --base origin/main --new-only '*'
-python3 pedantic/pedantic.py --base origin/main --python 3.12 # after: python3 -m pip install --require-hashes -r pedantic/tools.txt
+python3 -m pip install --require-hashes -r pedantic/tools.txt
+python3 pedantic/pedantic.py --base origin/main --python 3.12
 python3 faults/faults.py
 python3 -m pytest tests
 ```

@@ -7,7 +7,7 @@ It reads the commit HEAD of the repository in the current folder, never runs its
 comments that hide a warning.
 
 Warnings that the commit --base (the first parent of HEAD if not given) has too may stay, also when the code has moved.
-A line that is edited counts as new. What is too long or too complex may shrink but not grow.
+A line that is edited counts as new. A function that is too long or too complex may shrink but not grow.
 
 --python is the oldest Python that the code has to run on (3.9 if not given).
 A package that is not in the repository is unknown to mypy, and that is no warning.
@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import tempfile
+import tokenize
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -36,9 +37,10 @@ MYPY = [*START, "mypy", "--config-file", str(HERE / "strict.ini")]
 MYPY += ["--cache-dir", os.devnull, "--scripts-are-modules", "--no-error-summary", "--output", "json"]
 WHOLE_FILE = frozenset({"A005", "D100", "D104", "EXE002", "N999"})  # about the file, and not about its first line
 OLDEST_FOR_MYPY = 10  # it knows nothing older than Python 3.10
+LINE_TOO_LONG = "E501"  # says "(130 > 120)" too, but a line that is edited has to fit
 SIZE = re.compile(r"\((\d+) > \d+\)")  # as in "Too many branches (13 > 12)"
 # Comments for mypy and isort. Ruff itself has an option that turns off all the others.
-HIDES = re.compile(rb"(#[ \t]*(?:(?:ruff[ \t]*:[ \t]*)?isort|mypy|type(?=[ \t]*:[ \t]*ignore))[ \t]*):")
+HIDES = re.compile(r"(#[ \t]*(?:(?:ruff[ \t]*:[ \t]*)?isort|mypy|type(?=[ \t]*:[ \t]*ignore))[ \t]*):")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 NAME = re.compile(r"\b(?:def|class) (\w+)")
 Key = tuple[str, str, str]
@@ -55,9 +57,9 @@ class Found(NamedTuple):
     source: str
 
 
-def ask(command: list[str], folder: Path, files: list[str], fine: set[int]) -> str:
+def ask(command: list[str], folder: Path, files: list[str], fine: set[int], **environment: str) -> str:
     """Return what a tool prints about the files, or raise if it did not read them all."""
-    result = run([*command, *(f"./{name}" for name in files)], folder)
+    result = run([*command, *(f"./{name}" for name in files)], folder, **environment)
     if result.returncode not in fine:
         message = f"{command[len(START)]} failed: {(result.stderr or result.stdout).strip()[-1000:]}"
         raise CheckError(message)
@@ -77,18 +79,61 @@ def ruff(folder: Path, files: list[str], minor: int) -> list[tuple[str, int, str
     ]
 
 
+def module(name: str, files: set[str]) -> tuple[str, str]:
+    """Return the name that mypy gives to a file, and the folder in which that name starts."""
+    path = Path(name)
+    packages: list[str] = []
+    for folder in path.parents:
+        if not files & {str(folder / "__init__.py"), str(folder / "__init__.pyi")}:
+            return ".".join([*packages, path.stem]), str(folder)
+        packages.insert(0, folder.name)
+    return ".".join([*packages, path.stem]), "."
+
+
+def batches(files: list[str]) -> tuple[list[list[str]], str]:
+    """Return the files in groups without two of the same name, which mypy refuses, and the folders to import from."""
+    count: Counter[str] = Counter()
+    groups: dict[int, list[str]] = {}
+    folders = set()
+    for name in files:
+        called, folder = module(name, set(files))
+        groups.setdefault(count[called], []).append(name)
+        count[called] += 1
+        folders.add(folder)
+    return list(groups.values()), os.pathsep.join(sorted(folders))
+
+
 def mypy(folder: Path, files: list[str], minor: int) -> list[tuple[str, int, str, str]]:
     """Return mypy's errors, but not that a package of somebody else is missing."""
     own = {part for name in files for part in Path(name).with_suffix("").parts}
     version = f"--python-version=3.{max(minor, OLDEST_FOR_MYPY)}"
-    found = []
-    for line in ask([*MYPY, version], folder, files, {0, 1}).splitlines():
+    groups, path = batches(files)
+    output = [ask([*MYPY, version], folder, group, {0, 1}, MYPYPATH=path) for group in groups]
+    found = set()  # a file that another one imports is read with both
+    for line in "".join(output).splitlines():
         one = json.loads(line)
         module = re.search(r'"([^".]+)', one["message"])
         missing = one["code"] in {"import-not-found", "import-untyped"} and module and module[1] not in own
         if one["severity"] == "error" and not missing:
-            found.append((str(Path(one["file"])), int(one["line"]), str(one["code"]), str(one["message"])))
-    return found
+            found.add((str(Path(one["file"])), int(one["line"]), str(one["code"]), str(one["message"])))
+    return sorted(found)
+
+
+def unhide(folder: Path, name: str) -> list[str]:
+    """Take the effect from every comment in a file that hides a warning, and return the lines as they were."""
+    try:
+        with tokenize.open(folder / name) as file:
+            lines, encoding = file.readlines(), file.encoding
+        comments = [token for token in tokenize.generate_tokens(iter(lines).__next__) if token.type == tokenize.COMMENT]
+    except (SyntaxError, tokenize.TokenError) as error:
+        message = f"{name} is not valid Python: {error}"
+        raise CheckError(message) from error
+    changed = lines.copy()
+    for comment in comments:
+        row, column = comment.start
+        changed[row - 1] = lines[row - 1][:column] + HIDES.sub(r"\1 ", lines[row - 1][column:])
+    (folder / name).write_text("".join(changed), encoding)
+    return lines
 
 
 def examine(repository: Path, commit: str, folder: Path, minor: int) -> tuple[int, list[Found]]:
@@ -98,10 +143,7 @@ def examine(repository: Path, commit: str, folder: Path, minor: int) -> tuple[in
     files = [name for name in export(repository, commit, folder) if language_of(folder / name) == "Python"]
     if not files:
         return 0, []
-    texts = {name: (folder / name).read_text("utf-8", "replace").splitlines() for name in files}
-    for name in files:
-        copy = folder / name
-        copy.write_bytes(HIDES.sub(rb"\1 ", copy.read_bytes()))
+    texts = {name: unhide(folder, name) for name in files}
     found = []
     for path, line, code, message in ruff(folder, files, minor) + mypy(folder, files, minor):
         source = texts[path][line - 1].strip() if 0 < line <= len(texts[path]) else ""
@@ -110,8 +152,8 @@ def examine(repository: Path, commit: str, folder: Path, minor: int) -> tuple[in
 
 
 def size(found: Found) -> int:
-    """Return the number that a warning about a limit names, or 0."""
-    number = SIZE.search(found.message)
+    """Return the number that a warning about the size of a function names, or 0."""
+    number = SIZE.search(found.message) if found.code != LINE_TOO_LONG else None
     return int(number[1]) if number else 0
 
 
@@ -137,20 +179,36 @@ def touched(repository: Path, older: str) -> Lines:
     return lines
 
 
+def grown(now: list[Found], before: list[Found]) -> list[Found]:
+    """Return the warnings about the size of a function that are new, or name a higher number than before.
+
+    Of functions with the same name, one in the same file is compared first, and then the one of the nearest size.
+    """
+    older: dict[Key, list[Found]] = {}
+    for found in before:
+        older.setdefault(key(found), []).append(found)
+    pairs = [
+        (found.path != old.path, abs(size(found) - size(old)), found, old)
+        for found in now
+        for old in older.get(key(found), [])
+    ]
+    match: dict[Found, Found] = {}
+    for _, _, found, old in sorted(pairs):
+        if found not in match and old not in match.values():
+            match[found] = old
+    return [found for found in now if found not in match or size(found) > size(match[found])]
+
+
 def added(now: list[Found], before: list[Found], edited: Lines) -> list[Found]:
-    """Return the warnings that the older commit does not have, and what has grown further over a limit.
+    """Return the warnings that the older commit does not have.
 
     If there is one more of the same warning than before, the one in an edited line is the new one.
     """
     known = Counter(key(found) for found in before)
-    sizes: dict[Key, int] = {}
-    for found in before:
-        sizes[key(found)] = max(sizes.get(key(found), 0), size(found))
-    new = []
+    new = grown([found for found in now if size(found)], [found for found in before if size(found)])
     for found in sorted(now, key=lambda one: ((one.path, one.line) in edited, one)):
-        same = key(found)
-        known[same] -= 1
-        if known[same] < 0 or size(found) > sizes[same]:
+        known[key(found)] -= 1
+        if not size(found) and known[key(found)] < 0:
             new.append(found)
     return sorted(new)
 
