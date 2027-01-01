@@ -1,0 +1,20 @@
+name: No new warnings
+description: Stops changes that add a warning to Python code, from any rule of Ruff or from mypy at its strictest
+inputs:
+  python:
+    description: The oldest Python that the code has to run on
+    default: '3.9' # the one that comes with macOS
+runs:
+  using: composite
+  steps:
+    - name: Install Ruff and mypy
+      shell: bash
+      run: |
+        python3 -m venv "$RUNNER_TEMP/pedantic"
+        "$RUNNER_TEMP/pedantic/bin/python" -m pip install --quiet --require-hashes -r "$GITHUB_ACTION_PATH/tools.txt"
+    - name: Look for new warnings
+      shell: bash
+      env:
+        OLDEST: ${{ inputs.python }}
+      run: |
+        "$RUNNER_TEMP/pedantic/bin/python" -I "$GITHUB_ACTION_PATH/pedantic.py" --python "$OLDEST"

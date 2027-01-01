@@ -1,0 +1,165 @@
+"""Add warnings to a small repository, and see that the check stops the new ones only."""
+
+import contextlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import override
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pedantic"))
+import pedantic
+
+GIT = shutil.which("git") or ""
+FINE = '"""Say what it does."""\n\n\ndef f(x: int) -> int:\n    """Add one."""\n    return x + 1\n'
+HIDE = "no" + "qa"  # in two parts, because this repository refuses the real comment
+OLD = "def old(x):\n    return x\n"
+LONG = '"""Say what it does."""\n\n\ndef f(x: int) -> int:\n    """Add."""\n' + "    x += 1\n" * 51 + "    return x\n"
+
+
+class Repository(unittest.TestCase):
+    """A repository in a temporary folder, in which each test makes commits."""
+
+    @override
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(folder.name)
+        self.git("init", "-q")
+
+    def git(self, *arguments: str) -> None:
+        settings = "-c user.name=a -c user.email=a@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null"
+        subprocess.run([GIT, *settings.split(), *arguments], check=True, capture_output=True, timeout=60)
+
+    def commit(self, files: dict[str, str]) -> None:
+        for name, text in files.items():
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+            Path(name).write_text(text, "utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+
+    def start(self, *arguments: str) -> tuple[int, str]:
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = pedantic.main([*arguments])
+        return code, output.getvalue()
+
+    def expect(self, code: int, *texts: str) -> None:
+        result, output = self.start()
+        self.assertEqual(result, code, output)
+        for text in texts:
+            self.assertIn(text, output)
+
+
+class OnlyNew(Repository):
+    def test_old_warnings_may_stay_and_move(self) -> None:
+        self.commit({"a.py": OLD})
+        self.expect(1, "a.py:1: ANN001 ", "a.py:1: no-untyped-def ")
+        self.commit({"b.md": "hi"})
+        self.expect(0, "Python files read: 1.", "Nothing to fix.")
+        self.git("mv", "a.py", "b.py")
+        self.commit({"b.py": "\n\n" + OLD})
+        self.expect(0, "Nothing to fix.")
+        self.commit({"c.py": "X = 1\n"})
+        self.expect(1, "To fix:\nc.py:1: D100 Missing docstring in public module\n")
+
+    def test_new_ones_are_stopped_in_the_line_that_was_added(self) -> None:
+        method = "    def setUp(self):\n        print(1)\n"
+        old = "import unittest\n\n\n" + "".join(f"class {name}(unittest.TestCase):\n{method}\n\n" for name in "AB")
+        self.commit({"tests/a.py": old})
+        self.commit({"tests/a.py": old.replace("class A", f"class C(unittest.TestCase):\n{method}\n\nclass A")})
+        code, output = self.start()
+        self.assertEqual((code, set(re.findall(r"^tests/a\.py:(\d+): ", output, re.MULTILINE))), (1, {"5"}), output)
+        self.assertIn("tests/a.py:5: no-untyped-def ", output)
+
+    def test_an_edited_line_counts_as_new(self) -> None:
+        self.commit({"a.py": OLD})
+        self.commit({"a.py": OLD.replace("(x)", "(x, y=1)")})
+        self.expect(1, "a.py:1: ANN001 ", "parameter `x`")
+
+    def test_what_is_too_long_may_shrink_but_not_grow(self) -> None:
+        self.commit({"a.py": LONG})
+        self.commit({"a.py": LONG.replace("    return", "    x += 1\n    return").replace("f(x: int)", "f(x: int, /)")})
+        self.expect(1, "a.py:4: PLR0915 Too many statements (53 > 50)")
+        self.commit({"a.py": LONG})
+        self.expect(0, "Nothing to fix.")
+
+    def test_new_code_may_call_old_functions_without_types(self) -> None:
+        self.commit({"a.py": OLD})
+        self.commit({"b.py": '"""Say what it does."""\n\nfrom a import old\n\nvalue: int = old(1)\n'})
+        self.expect(0, "Nothing to fix.")
+
+    def test_clean_code_and_no_code(self) -> None:
+        self.commit({"a.md": "hi"})
+        self.expect(0, "Python files read: 0.")
+        self.commit({"a.py": FINE, "tool": "#!/usr/bin/env python3\n" + FINE, "test_a.py": "assert len([0]) == 1\n"})
+        self.expect(1, "tool:1: EXE001 Shebang is present but file is not executable\n", "may stay: 0")
+        Path("tool").chmod(0o755)
+        self.commit({})
+        self.expect(0, "Python files read: 3. Older warnings that may stay: 0")
+
+
+class NoWayAround(Repository):
+    def test_syntax_that_the_oldest_python_does_not_know(self) -> None:
+        self.commit({"a.py": FINE.replace("    return x + 1", "    match x:\n        case _:\n            return x")})
+        self.expect(1, "a.py:6: invalid-syntax Cannot use `match` statement on Python 3.9")
+        code, output = self.start("--python", "3.12")
+        self.assertEqual(code, 0, output)
+        for version in ("", "3", "4.1", "3.9 --exit-zero"):
+            with (
+                self.subTest(version=version),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as end,
+            ):
+                self.fail(f"accepted, with the result {pedantic.main(['--python', version])}")
+            self.assertEqual(end.exception.code, 2)
+
+    def test_settings_and_comments_of_the_repository_do_not_count(self) -> None:
+        self.commit(
+            {
+                "ruff.toml": 'lint.select = []\nexclude = ["*.py"]\n',
+                "mypy.ini": "[mypy]\nignore_errors = True\nexclude = .*\n",
+                "pyproject.toml": '[tool.ruff]\nexclude = ["*.py"]\n[tool.mypy]\nignore_errors = true\n',
+                ".gitignore": "ignored.py\n",
+                "a.py": f"import os  # {HIDE}\n",
+                "build/b.py": f"# ruff: {HIDE}\nimport os\n",
+                "tool": "#!/usr/bin/env python3\nimport os\n",
+            }
+        )
+        self.git("add", "-f", ".")
+        self.expect(1, "a.py:1: F401 ", "build/b.py:2: F401 ", "tool:2: F401 ")
+
+    def test_only_missing_packages_of_others_are_no_warning(self) -> None:
+        self.commit({"a.py": '"""Say what it does."""\n\nimport numpy as np\n\nprint(np)\n', "lib/own.py": FINE})
+        self.expect(0, "Nothing to fix.")
+        self.commit({"a.py": '"""Say what it does."""\n\nfrom lib import own\n\nprint(own)\n'})
+        self.expect(1, 'a.py:3: import-not-found Cannot find implementation or library stub for module named "lib"')
+
+    def test_code_that_cannot_be_read_stops_the_check(self) -> None:
+        self.commit({"a.py": "def f(:\n"})
+        self.expect(2, "nothing is known about the code: mypy failed: ", '"file": "a.py", "line": 1')
+
+    def test_a_tool_that_does_not_work_stops_the_check(self) -> None:
+        self.commit({"a.py": FINE})
+        for name, code in (
+            ("RUFF", "raise SystemExit(1)"),
+            ("RUFF", "print('no JSON')"),
+            ("RUFF", "print('[{}]')"),
+            ("RUFF", "print('null')"),
+            ("MYPY", "raise SystemExit(2)"),
+            ("MYPY", "print('no JSON')"),
+            ("MYPY", "print('{}')"),
+        ):
+            command = [sys.executable, "-I", "-c", code]
+            with self.subTest(name=name, code=code), mock.patch.object(pedantic, name, command):
+                self.expect(2, "nothing is known about the code: ")
+
+
+if __name__ == "__main__":
+    unittest.main()

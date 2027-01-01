@@ -1,0 +1,24 @@
+# Every rule that Ruff has (rule 10 of Holzmann's "The Power of Ten"). Not named ruff.toml, so that Ruff never finds it
+# by itself and uses it for this folder.
+line-length = 120
+lint.select = ["ALL"]
+lint.ignore = [
+    "COM812", # clashes with Ruff's own formatter
+    "CPY001", # asks for a copyright notice in every file
+    "D203", # contradicts D211
+    "D213", # contradicts D212
+    "INP001", # these are scripts, and no package
+    "S603", # flags every program that is started, safe or not
+    "S607", # git and other tools are taken from the PATH, because every computer has them elsewhere
+    "T201", # these programs print their results
+]
+
+[lint.per-file-ignores]
+"**/{tests/**,test_*.py}" = [
+    "D", # the names of the tests say what they test
+    "E402", # the tests have to find the program first
+    "PLR2004", # a test compares with the number that it expects
+    "PT009", # asks for pytest's assert, but unittest's are as good
+    "PT027", # the same for assertRaises
+    "S101", # assert is how pytest checks
+]
