@@ -64,7 +64,7 @@ class OnlyNew(Repository):
         self.commit({"a.py": OLD})
         self.expect(1, "a.py:1: ANN001 ", "a.py:1: no-untyped-def ")
         self.commit({"b.md": "hi"})
-        self.expect(0, "Python files read: 1.", "Nothing to fix.")
+        self.expect(0, "Python files read: 1. Older warnings that may stay: 5\n", "Nothing to fix.")
         self.git("mv", "a.py", "b.py")
         self.commit({"b.py": "\n\n" + OLD})
         self.expect(0, "Nothing to fix.")
@@ -83,6 +83,22 @@ class OnlyNew(Repository):
                 found = set(re.findall(r"^(tests/.+?):(\d+): ", output, re.MULTILINE))
                 self.assertEqual((code, found), (1, {(name, "5")}), output)
                 self.assertIn(f"{name}:5: no-untyped-def ", output)
+
+    def test_a_renamed_file_keeps_its_old_lines(self) -> None:
+        self.git("config", "diff.renames", "false")
+        old = '"""Say."""\n\nX = {}\n\n\n' + "\n\n".join(f"class {name}:\n    def f(self): ...\n" for name in "AB")
+        self.commit({"a.py": old.format(1)})
+        self.git("mv", "a.py", "b.py")
+        self.commit({"b.py": old.format('eval("1")')})
+        code, output = self.start()
+        self.assertEqual((code, re.findall(r"^(\S+:\d+: \S+)", output, re.MULTILINE)), (1, ["b.py:3: S307"]), output)
+        self.commit({"b.py": old.format(1)})
+        self.git("mv", "b.py", "c.py")
+        self.commit({"c.py": old.format(1).replace("class A", "class C:\n    def f(self): ...\n\n\nclass A")})
+        code, output = self.start()
+        self.assertEqual(
+            (code, set(re.findall(r"^(\S+:\d+): ", output, re.MULTILINE))), (1, {"c.py:6", "c.py:7"}), output
+        )
 
     def test_an_edited_line_counts_as_new(self) -> None:
         self.commit({"a.py": OLD})
@@ -231,6 +247,40 @@ class OnlyNew(Repository):
         self.commit({"pkg/use.py": use.format(".", 1), "c.py": use.format("b", 1)})
         self.expect(1, "c.py:5: arg-type ", "pkg/use.py:5: arg-type ")
 
+    def test_a_stub_that_two_groups_import_is_judged_once(self) -> None:
+        use = '"""Say what it does."""\n\nfrom shared import VALUE\n\nprint(VALUE)\n'
+        self.commit({"shared.pyi": "VALUE: list\n", "a/use.py": use, "a/x.py": FINE})
+        self.commit({"b/use.py": use, "b/x.py": FINE})
+        self.expect(0, "Python files read: 5. Older warnings that may stay: 1\n", "Nothing to fix.")
+
+    def test_a_package_that_has_only_a_stub(self) -> None:
+        use = '"""Say."""\n\nimport own\nfrom pkg import f\nfrom pkg.own import g\n\nprint(own, f("a"), g("a"))\n'
+        self.commit(
+            {"pkg/__init__.pyi": "def f(x: int) -> int: ...\n", "pkg/own.py": FINE.replace("f(", "g("), "c.py": use}
+        )
+        self.expect(
+            1, "c.py:3: import-not-found ", 'c.py:7: arg-type Argument 1 to "f"', 'c.py:7: arg-type Argument 1 to "g"'
+        )
+
+    def test_a_file_in_another_encoding(self) -> None:
+        text = '# coding: latin-1\n"""Say what it does."""\n\n\ndef é(x: int) -> int:\n    """Add."""\n    return x\n'
+        Path("a.py").write_bytes(text.encode("latin-1"))
+        self.commit({})
+        Path("a.py").write_bytes(text.replace("\n\n", "\n\nimport os\n\nX: list = []\n", 1).encode("latin-1"))
+        self.commit({})
+        code, output = self.start()
+        self.assertEqual(
+            (code, re.findall(r"^a.py:(\d+: \S+)", output, re.MULTILINE)), (1, ["4: F401", "6: type-arg"]), output
+        )
+
+    def test_a_note_is_no_warning(self) -> None:
+        self.commit({"a.py": FINE})
+        self.commit({"a.py": FINE + "\n\nreveal_type(f)\n"})
+        code, output = self.start()
+        self.assertEqual(
+            (code, "a.py:9: unimported-reveal " in output, "Revealed type" in output), (1, True, False), output
+        )
+
     def test_clean_code_and_no_code(self) -> None:
         self.commit({"a.md": "hi"})
         self.expect(0, "Python files read: 0.")
@@ -325,12 +375,15 @@ class NoWayAround(Repository):
 
     def test_a_tool_that_does_not_work_stops_the_check(self) -> None:
         self.commit({"a.py": FINE})
+        error = '{"file": "a.py", "line": 1, "code": "misc", "message": "hi", "severity": "error"}'
         for name, code in (
             ("RUFF", "raise SystemExit(1)"),
             ("RUFF", "print('no JSON')"),
             ("RUFF", "print('[{}]')"),
             ("RUFF", "print('null')"),
             ("MYPY", "raise SystemExit(2)"),
+            ("MYPY", "raise SystemExit(1)"),
+            ("MYPY", f"print({error!r}, flush=True); raise OSError"),
             ("MYPY", "print('no JSON')"),
             ("MYPY", "print('{}')"),
         ):

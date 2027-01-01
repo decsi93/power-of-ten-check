@@ -76,9 +76,13 @@ def limited(output: str) -> str:
 
 
 def ask(command: list[str], folder: Path, files: list[str], fine: set[int], **environment: str) -> str:
-    """Return what a tool prints about the files, or raise if it did not read them all."""
+    """Return what a tool prints about the files, or raise if it did not read them all.
+
+    mypy ends with 1 when it has found something, but Python does so too when a program crashes.
+    """
     result = run([*command, *(f"./{name}" for name in files)], folder, **environment)
-    if result.returncode not in fine:
+    crashed = result.returncode and (not result.stdout or "Traceback (most recent call last)" in result.stderr)
+    if crashed or result.returncode not in fine:
         message = f"{command[len(START)]} failed: {(result.stderr or result.stdout).strip()[-1000:]}"
         raise CheckError(message)
     return limited(result.stdout)
@@ -169,13 +173,16 @@ def names(tokens: list[tokenize.TokenInfo]) -> dict[int, str]:
 
 
 def prepare(folder: Path, name: str) -> tuple[list[str], dict[int, str]]:
-    """Take the effect from every comment that hides a warning. Return the lines as they were, and the names in them."""
+    """Take the effect from every comment that hides a warning. Return the lines as they were, and the names in them.
+
+    A file in another encoding becomes UTF-8: Ruff reads nothing else, and mypy reads that whatever the file says.
+    """
     if (folder / name).stat().st_size > MAX_BYTES:
         message = f"{name} is longer than {MAX_BYTES} bytes"
         raise CheckError(message)
     try:
         with tokenize.open(folder / name) as file:
-            lines, encoding = file.readlines(), file.encoding
+            lines = file.readlines()
         tokens = list(tokenize.generate_tokens(iter(lines).__next__))
     except (SyntaxError, tokenize.TokenError) as error:
         message = f"{name} is not valid Python: {error}"
@@ -185,7 +192,7 @@ def prepare(folder: Path, name: str) -> tuple[list[str], dict[int, str]]:
         if token.type == tokenize.COMMENT:
             row, column = token.start
             changed[row - 1] = lines[row - 1][:column] + HIDES.sub(r"\1 ", lines[row - 1][column:])
-    (folder / name).write_text("".join(changed), encoding)
+    (folder / name).write_text("".join(changed), "utf-8")
     return lines, names(tokens)
 
 

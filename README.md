@@ -72,7 +72,7 @@ the code.
 
 - A warning that was there before may stay, also when the code moves. A line that is edited counts as new.
 - A function that is too long or too complex may shrink but not grow.
-- If the code cannot be read, the check fails.
+- If the code cannot be read or a tool crashes, the check fails.
 
 The few rules that are off stand in `pedantic/every-rule.toml` and `pedantic/strict.ini`, each with the reason. Most of
 them contradict another rule. The other ones: new code may call an old function without types (`disallow_untyped_calls`),
