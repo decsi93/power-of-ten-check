@@ -89,6 +89,10 @@ HIDES_A_WARNING = (
     "pylint: disable=eval-used",
     "mypy: ignore-errors",
     "mypy: ignore_errors=True",
+    "mypy: IGNORE-ERRORS",
+    "mypy: no-ignore-errors=False",
+    "mypy: ignore_errors=False, ignore-errors",
+    "mypy: disable-error-code=no-any-return",
     "mypy: warn-return-any, disable-error-code=assignment",
     "nosec",
 )
@@ -96,6 +100,9 @@ HIDES_NOTHING = (
     "ruff: enable[F401]",
     "ruff finds nothing to ignore here",
     "mypy: enable-error-code=ignore-without-code",
+    "mypy: ignore_errors=False",
+    "mypy: warn-return-any, ignore-errors = off",
+    "mypy: no-ignore-errors",
     "type: int",
 )
 WORKFLOW = """on: push
@@ -166,6 +173,12 @@ class EveryLanguage(Repository):
         code, output = self.start()
         found = [int(line) for line in re.findall(r"^a\.py:(\d+): R10: ", output, re.MULTILINE)]
         self.assertEqual((code, found), (1, list(range(1, len(HIDES_A_WARNING) + 1))), output)
+
+    def test_a_very_long_comment_takes_no_longer_than_others(self) -> None:
+        text = "mypy:#" * 50_000
+        self.commit(a_DOT_py=f"print(1)  # {text}\n")
+        with mock.patch.object(p10, "TIMEOUT", 20):
+            self.expect(0, "Nothing to fix")
 
     def test_javascript_in_workflows(self) -> None:
         self.commit(_DOT_github__workflows__a_DOT_yml=WORKFLOW.replace("{code}", "return x + 1;"))
