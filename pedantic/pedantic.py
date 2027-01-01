@@ -3,7 +3,8 @@
 Usage:  python3 pedantic.py [--base COMMIT] [--python VERSION]
 
 It reads the commit HEAD of the repository in the current folder, never runs its code, and asks Ruff with every rule
-(every-rule.toml) and mypy at its strictest (strict.ini). The repository's own settings and "noqa" comments don't count.
+(every-rule.toml) and mypy at its strictest (strict.ini). The repository's own settings don't count, and neither do
+comments that hide a warning.
 
 Warnings that the commit --base (the first parent of HEAD if not given) has too may stay, also when the code has moved.
 A line that is edited counts as new. What is too long or too complex may shrink but not grow.
@@ -36,6 +37,8 @@ MYPY += ["--cache-dir", os.devnull, "--scripts-are-modules", "--no-error-summary
 WHOLE_FILE = frozenset({"A005", "D100", "D104", "EXE002", "N999"})  # about the file, and not about its first line
 OLDEST_FOR_MYPY = 10  # it knows nothing older than Python 3.10
 SIZE = re.compile(r"\((\d+) > \d+\)")  # as in "Too many branches (13 > 12)"
+# Comments for mypy and isort. Ruff itself has an option that turns off all the others.
+HIDES = re.compile(rb"(#[ \t]*(?:(?:ruff[ \t]*:[ \t]*)?isort|mypy|type(?=[ \t]*:[ \t]*ignore))[ \t]*):")
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 NAME = re.compile(r"\b(?:def|class) (\w+)")
 Key = tuple[str, str, str]
@@ -96,6 +99,9 @@ def examine(repository: Path, commit: str, folder: Path, minor: int) -> tuple[in
     if not files:
         return 0, []
     texts = {name: (folder / name).read_text("utf-8", "replace").splitlines() for name in files}
+    for name in files:
+        copy = folder / name
+        copy.write_bytes(HIDES.sub(rb"\1 ", copy.read_bytes()))
     found = []
     for path, line, code, message in ruff(folder, files, minor) + mypy(folder, files, minor):
         source = texts[path][line - 1].strip() if 0 < line <= len(texts[path]) else ""

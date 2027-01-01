@@ -20,6 +20,7 @@ GIT = shutil.which("git") or ""
 FINE = '"""Say what it does."""\n\n\ndef f(x: int) -> int:\n    """Add one."""\n    return x + 1\n'
 HIDE = "no" + "qa"  # in two parts, because this repository refuses the real comment
 OLD = "def old(x):\n    return x\n"
+OLD_TYPE = '"""Say."""\n\n\ndef f(x: list) -> None:\n    """Do."""\n    print(x)\n'
 LONG = '"""Say what it does."""\n\n\ndef f(x: int) -> int:\n    """Add."""\n' + "    x += 1\n" * 51 + "    return x\n"
 
 
@@ -126,14 +127,39 @@ class NoWayAround(Repository):
                 "ruff.toml": 'lint.select = []\nexclude = ["*.py"]\n',
                 "mypy.ini": "[mypy]\nignore_errors = True\nexclude = .*\n",
                 "pyproject.toml": '[tool.ruff]\nexclude = ["*.py"]\n[tool.mypy]\nignore_errors = true\n',
-                ".gitignore": "ignored.py\n",
+                "c.py": OLD_TYPE,
                 "a.py": f"import os  # {HIDE}\n",
                 "build/b.py": f"# ruff: {HIDE}\nimport os\n",
                 "tool": "#!/usr/bin/env python3\nimport os\n",
             }
         )
-        self.git("add", "-f", ".")
-        self.expect(1, "a.py:1: F401 ", "build/b.py:2: F401 ", "tool:2: F401 ")
+        self.expect(1, "a.py:1: F401 ", "build/b.py:2: F401 ", "tool:2: F401 ", "c.py:4: type-arg ")
+
+    def test_comments_that_hide_a_warning_do_not_count(self) -> None:
+        for comment, rest, warning in (
+            ("# {}: ignore-errors", "", "type-arg"),
+            ("# {}: allow-any-generics", "", "type-arg"),
+            ("#", "  # {}: ignore[type-arg]", "type-arg"),
+            ("#", "  #{}:ignore", "type-arg"),
+            ("# {}: skip_file", "", "I001"),
+            ("# {}: off", "", "I001"),
+            ("# ruff: {}: skip_file", "", "I001"),
+            ("# ruff: file-ignore[{}]", "", "F401"),
+            ("# ruff: disable[{}]", "", "F401"),
+        ):
+            word = {"type-arg": "type" if rest else "my" + "py", "I001": "isort", "F401": "F401"}[warning]
+            code = f"{comment}\nimport sys\nimport os\n\n\ndef f(x: list) -> None:{rest}\n    print(x)\n"
+            with self.subTest(comment=comment, rest=rest):
+                self.commit({"a.py": code.format(word)})
+                self.expect(1, f": {warning} ")
+                self.git("rm", "-q", "a.py")
+                self.commit({})
+
+    def test_a_very_long_comment_takes_no_longer_than_others(self) -> None:
+        self.commit({"a.py": FINE})
+        self.commit({"a.py": FINE + "# " + "my" * 300_000 + "#" * 300_000 + "# type" * 50_000 + "\n"})
+        with mock.patch("p10.TIMEOUT", 30):
+            self.expect(1, "a.py:7: E501 ")
 
     def test_only_missing_packages_of_others_are_no_warning(self) -> None:
         self.commit({"a.py": '"""Say what it does."""\n\nimport numpy as np\n\nprint(np)\n', "lib/own.py": FINE})
