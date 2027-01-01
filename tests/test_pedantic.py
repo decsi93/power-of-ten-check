@@ -100,6 +100,8 @@ class OnlyNew(Repository):
         self.expect(0, "Nothing to fix.")
         code, output = self.start("--base", "start")
         self.assertEqual((code, "a.py:7: no-untyped-def " in output), (1, True), output)
+        code, output = self.start("--base", "no-such-commit")
+        self.assertEqual((code, "nothing is known about the code: git rev-parse failed" in output), (2, True), output)
 
     def test_what_is_too_long_may_shrink_but_not_grow(self) -> None:
         self.commit({"a.py": LONG})
@@ -121,10 +123,34 @@ class OnlyNew(Repository):
         self.expect(0, "Nothing to fix.")
         self.commit({"a.py": longest, "c.py": LONG})
         self.expect(1, "To fix:\na.py:4: PLR0915 Too many statements (72 > 50)\n")
+
+    def test_functions_of_the_same_name_in_one_file(self) -> None:
+        longest = LONG.replace("    return", "    x += 1\n" * 20 + "    return")
         start, short, long = LONG[: LONG.index("def")], LONG[LONG.index("def") :], longest[longest.index("def") :]
         self.commit({"a.py": start + long + "\n\n" + short})
         self.commit({"a.py": start + short + "\n\n" + long})
         self.expect(0, "Nothing to fix.")
+
+    def test_methods_are_compared_with_themselves(self) -> None:
+        def write(name: str, **sizes: int) -> None:
+            parts = (
+                (f'class {one}:\n    """Do."""\n\n    def f(self, x):\n', "        x += 1\n" * size)
+                for one, size in sizes.items()
+            )
+            self.commit({name: "\n\n".join(f"{head}{body}        return x\n" for head, body in parts)})
+
+        write("a.py", A=60, B=80)
+        write("a.py", A=51, B=61)
+        self.expect(0, "Nothing to fix.")
+        write("a.py", A=40, B=40, C=60)
+        self.expect(1, "Too many statements (60 > 50)")
+        write("a.py", A=40, B=51, C=40)
+        self.expect(1, "Too many statements (51 > 50)")
+        write("a.py", A=40, D=51, C=40)
+        self.expect(0, "Nothing to fix.")
+        self.git("rm", "-q", "a.py")
+        write("b.py", E=52)
+        self.expect(1, "To fix:\nb.py:4: PLR0915 Too many statements (52 > 50)\n")
 
     def test_new_code_may_call_old_functions_without_types(self) -> None:
         self.commit({"a.py": OLD})
@@ -138,6 +164,17 @@ class OnlyNew(Repository):
         self.expect(0, "Python files read: 7.", "Nothing to fix.")
         self.commit({"a.pyi": "def f(x) -> int: ...\n", "c/a.py": use + "print(f('1'))\n"})
         self.expect(1, "a.pyi:1: no-untyped-def ", "c/a.py:6: arg-type ")
+
+    def test_a_file_imports_its_neighbour_and_not_one_of_the_same_name(self) -> None:
+        use = '"""Say what it does."""\n\nfrom util import {0}\n\nprint({0}(1))\n'
+        files = {"pkg.py": FINE, "pkg/__init__.py": FINE, "tool.py": FINE}
+        for folder, name in (("a", "f"), ("b", "g"), (".", "h")):
+            files[f"{folder}/util.py"] = FINE.replace("f(", f"{name}(")
+            files[f"{folder}/use_{name}.py"] = use.format(name)
+        Path("tool").write_text(f"#!/usr/bin/env python3\n{FINE}", "utf-8")
+        Path("tool").chmod(0o755)
+        self.commit(files)
+        self.expect(0, "Python files read: 10. Older warnings that may stay: 0", "Nothing to fix.")
 
     def test_clean_code_and_no_code(self) -> None:
         self.commit({"a.md": "hi"})
@@ -212,6 +249,8 @@ class NoWayAround(Repository):
     def test_only_missing_packages_of_others_are_no_warning(self) -> None:
         self.commit({"a.py": '"""Say what it does."""\n\nimport numpy as np\n\nprint(np)\n', "lib/own.py": FINE})
         self.expect(0, "Nothing to fix.")
+        self.commit({"a.py": '"""Say what it does."""\n\nimport yaml\n\nprint(yaml)\n'})
+        self.expect(0, "Nothing to fix.")
         self.commit({"a.py": '"""Say what it does."""\n\nfrom lib import own\n\nprint(own)\n'})
         self.expect(1, 'a.py:3: import-not-found Cannot find implementation or library stub for module named "lib"')
 
@@ -220,6 +259,13 @@ class NoWayAround(Repository):
         self.expect(2, "nothing is known about the code: a.py is not valid Python: ")
         self.commit({"a.py": "def f() -> int:\n    return = 1\n"})
         self.expect(2, "nothing is known about the code: mypy failed: ", '"file": "a.py", "line": 2')
+
+    def test_too_much_to_read_stops_the_check(self) -> None:
+        self.commit({"a.py": FINE})
+        self.commit({"a.py": OLD})
+        for name, text in (("MAX_BYTES", "a.py is longer than 9 "), ("MAX_OUTPUT", "a tool printed more than 9 ")):
+            with self.subTest(name=name), mock.patch.object(pedantic, name, 9):
+                self.expect(2, f"nothing is known about the code: {text}")
 
     def test_a_tool_that_does_not_work_stops_the_check(self) -> None:
         self.commit({"a.py": FINE})

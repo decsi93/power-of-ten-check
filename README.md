@@ -97,12 +97,12 @@ main.py: CHUNK = 65536 -> CHUNK = 65537 -- the size of the pieces doesn't change
 
 ## On your own computer
 
-These read the last commit, and nothing that isn't committed yet. They need Python 3.12 or newer, and Node 18 or newer
-for all languages but Python and batch:
+Python 3.12 or newer, and Node 18 or newer for all languages but Python and batch. The first two checks read the last
+commit, and nothing that isn't committed yet. Planted faults and the tests read the files as they are now.
 
 ```
-python3 rules/p10.py --base origin/main --new-only '*'
 python3 -m pip install --require-hashes -r pedantic/tools.txt
+python3 rules/p10.py --base origin/main --new-only '*'
 python3 pedantic/pedantic.py --base origin/main --python 3.12
 python3 faults/faults.py
 python3 -m pytest tests
