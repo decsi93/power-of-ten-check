@@ -41,8 +41,9 @@ TRY = (ast.Try, getattr(ast, "TryStar", ast.Try))    # Python 3.11+
 
 CONSTANT = re.compile(r"_{0,2}[A-Z][A-Z0-9_]*\Z")
 CHECK_CALL = re.compile(r"_?(?:assert\w*|check|ensure|require|invariant|verify)_?\Z")
-SILENCER = re.compile(r"#\s*([n]oqa|type:\s*ignore|[p]ylint:\s*disable|pyright:\s*ignore|"
-                      r"mypy:\s*ignore-errors|nosec|ruff:\s*noqa)")
+SILENCER = re.compile(r"#\s*(type:\s*ignore|pyright:\s*ignore|"
+                      r"(?:(?:ruff|flake8):\s*)?(?i:noqa)|ruff:\s*(?:disable|ignore|file-ignore)\b|"
+                      r"mypy:.*?\b(?:ignore[-_]errors|disable[-_]error[-_]code)|pylint:\s*disable|nosec)")
 HTTP_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "request"}
 SUBPROCESS = {"subprocess.run", "subprocess.call", "subprocess.check_call", "subprocess.check_output"}
 GROWERS = {"append", "add", "extend", "insert", "update", "setdefault", "appendleft"}
