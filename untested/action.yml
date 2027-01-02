@@ -1,0 +1,27 @@
+name: Untested lines
+description: Stops changes that add code which no test runs, in every language with a coverage tool that writes LCOV
+inputs:
+  code:
+    description: Patterns, separated by spaces, for the files in git that the tests should run
+    required: true
+  reports:
+    description: The coverage reports, in the format LCOV or from `coverage json`, separated by spaces
+    required: true
+  list:
+    description: The file that says how many lines may go without a test
+    default: untested.txt
+runs:
+  using: composite
+  steps:
+    - name: Compare the untested lines with the list
+      shell: bash
+      env:
+        CODE: ${{ inputs.code }}
+        REPORTS: ${{ inputs.reports }}
+        LIST: ${{ inputs.list }}
+      run: |
+        # In a container the files belong to another user, and git refuses those.
+        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+        read -r -a patterns <<< "$CODE"
+        read -r -a reports <<< "$REPORTS"
+        python3 -I "$GITHUB_ACTION_PATH/untested.py" "--list=$LIST" "${patterns[@]/#/--code=}" "${reports[@]}"

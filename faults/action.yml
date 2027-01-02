@@ -1,8 +1,43 @@
 name: Planted faults
-description: Plants small faults in all Python code but the tests, one at a time, and fails if the tests miss one
+description: Plants small faults in the Python, Swift and Dart code of a change, one at a time, and fails if the tests miss one
+inputs:
+  tests:
+    description: The command that runs the tests, if it isn't pytest with the folder tests
+    default: ''
+  build:
+    description: The command that builds the code and the tests, if they have to be built
+    default: ''
+  report:
+    description: A coverage report, in the format LCOV or from `coverage json --show-contexts`
+    default: ''
+  everywhere:
+    description: Say true to plant faults in all code, and not only in the lines that the change adds or edits
+    default: 'false'
+  workers:
+    description: How many copies of the code are tested at the same time, if not one for each processor
+    default: ''
+  most:
+    description: How many faults to plant at most. Of more, some are left out evenly
+    default: '300'
 runs:
   using: composite
   steps:
     - name: Plant faults
       shell: bash
-      run: python3 "$GITHUB_ACTION_PATH/faults.py"
+      env:
+        TESTS: ${{ inputs.tests }}
+        BUILD: ${{ inputs.build }}
+        REPORT: ${{ inputs.report }}
+        EVERYWHERE: ${{ inputs.everywhere }}
+        WORKERS: ${{ inputs.workers }}
+        MOST: ${{ inputs.most }}
+      run: |
+        # In a container the files belong to another user, and git refuses those.
+        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
+        options=("--most=$MOST")
+        [ "$EVERYWHERE" = true ] || options+=(--changed)
+        [ -z "$TESTS" ] || options+=("--tests=$TESTS")
+        [ -z "$BUILD" ] || options+=("--build=$BUILD")
+        [ -z "$REPORT" ] || options+=("--report=$REPORT")
+        [ -z "$WORKERS" ] || options+=("--workers=$WORKERS")
+        python3 "$GITHUB_ACTION_PATH/faults.py" "${options[@]}"
