@@ -411,7 +411,7 @@ class NoWayAround(Repository):
         for deep in ("a" + ".b" * 100_000, "-" * 100_000 + "1"):
             with self.subTest(deep=deep[:3]):
                 self.commit({"a.py": f"x = {deep}\n"})
-                self.expect(2, "nothing is known about the code: a.py is not valid Python: ")
+                self.expect(2, "nothing is known about the code: ")  # Python or Ruff gives up, depending on the system
 
     def test_too_much_to_read_stops_the_check(self) -> None:
         self.commit({"a.py": FINE})
