@@ -1,11 +1,12 @@
 # Power of Ten check
 
-Three GitHub actions that make a change hard to merge:
+Four GitHub actions that make a change hard to merge:
 
 - **Power of Ten** stops changes that break rules 1 to 9 of Gerard J. Holzmann's "The Power of Ten: Rules for
   Developing Safety Critical Code". It reads the code and never runs it.
 - **No new warnings** stops changes that add a warning to Python code (rule 10), and lets old warnings stay.
-- **Planted faults** changes Python code in small ways, one at a time, and fails if the tests miss one.
+- **Untested lines** stops changes that add code which no test runs.
+- **Planted faults** changes Python, Swift and Dart code in small ways, one at a time, and fails if the tests miss one.
 
 The paper covers only C. For every other language the rules are an adaptation, not Holzmann's text. Passing this check
 certifies nothing, and it is no security review.
@@ -86,28 +87,77 @@ function may have a decorator from one (`disallow_untyped_decorators`).
 **What it does not see:** whether the code has the layout of Ruff's formatter, because that cannot be asked of new lines
 only; and a mistake that is added to code that mypy already skipped before the change.
 
+## Untested lines
+
+```yaml
+- uses: decsi93/power-of-ten-check/untested@<commit>
+  with:
+    code: '*.py :!tests' # the files in git that the tests should run
+    reports: coverage.json # from `coverage json`, or any report in the format LCOV
+```
+
+`untested.txt` says for each file how many lines may go without a test. A file that is not in it has to be tested
+completely, also if no test even loads it:
+
+```
+recorder.py: 93
+Sources/Queue.swift: 44-51 -- two processes write at once, and chance decides who waits
+tools/trial.py: any -- it was only needed for one trial
+```
+
+More lines than that stop the change, and the check names the new ones. Fewer lines stop it too: then the number has to
+go down, so that it can't rise again. A number that is higher than in the commit before needs a reason after ` -- `, and
+so do a range and `any`. That a line runs doesn't say that a test looks at what it does. That is for planted faults.
+
 ## Planted faults
 
 ```yaml
+- uses: actions/checkout@<commit>
+  with:
+    persist-credentials: false
+    fetch-depth: 2 # the commit before is needed to tell what is new
 - uses: decsi93/power-of-ten-check/faults@<commit>
+  with:
+    report: coverage.json # from `coverage json --show-contexts`; then the right tests run first
 ```
 
-It takes every Python file in git but the tests, and runs the tests in `tests` with pytest, once for each fault: another comparison, a number one higher, a call or an
-argument left out, and so on. Faults that no test has to notice go into `faults.txt`, each with a reason:
+It works on copies of the repository. In the lines that the change adds or edits, it plants one fault after the other and
+runs the tests each time, which have to fail:
+
+- another comparison: `!=` for `==`, `>=` for `<`, and for whole numbers `<=` for `<`;
+- "and" for "or", plus for minus, times for divided by, true for false;
+- a condition turned around; and a call, a result or an error left out.
+
+Lines that no test runs get no faults if there is a report, because the check before names them. Code that only checks
+what can't happen (`assert`) or writes to a log is left alone. Without a fault the tests have to pass in all copies at the
+same time, or the check says so and fails. A fault that doesn't build isn't counted.
+
+| Language | `tests` | `build` |
+|---|---|---|
+| Python | pytest with the folder `tests`, if nothing is given | |
+| Swift | `swift test --skip-build` | `swift build --build-tests` |
+| Dart | `flutter test` | `dart analyze --no-fatal-warnings lib` |
+
+Each fault costs a run of the tests, so for Swift and Dart a computer of your own is the better place. A fault that no
+test has to notice goes into `faults.txt`, with a reason:
 
 ```
-main.py: CHUNK = 65536 -> CHUNK = 65537 -- the size of the pieces doesn't change the text
+temp.py: parts(): n < len(parts) -> n <= len(parts) -- an empty last part is left out later
 ```
+
+**What it does not see:** tests that a change makes weaker without touching the code. `everywhere: true` plants faults in
+all code.
 
 ## On your own computer
 
 Python 3.12 or newer, and Node 18 or newer for all languages but Python and batch. The first two checks read the last
-commit, and nothing that isn't committed yet. Planted faults and the tests read the files as they are now.
+commit, and nothing that isn't committed yet. The others read the files as they are now.
 
 ```
 python3 -m pip install --require-hashes -r pedantic/tools.txt
 python3 rules/p10.py --base origin/main --new-only '*'
 python3 pedantic/pedantic.py --base origin/main --python 3.12
-python3 faults/faults.py
+python3 untested/untested.py --base origin/main --code '*.py' --code ':!tests' coverage.json
+python3 faults/faults.py --changed --base origin/main
 python3 -m pytest tests
 ```
