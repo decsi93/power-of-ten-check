@@ -74,3 +74,23 @@ jobs:
           fetch-depth: 2 # the commit before is needed to tell what is new
       - name: Check the rules
         run: python3 -I rules/p10.py --new-only "rules/checkers/*" "tests/*"
+
+  # The same commands as in pedantic/action.yml. The action itself can't be named here: zizmor refuses ./pedantic, and
+  # actionlint and Semgrep don't know $/pedantic yet.
+  new-warnings:
+    name: new-warnings
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the commit before is needed to tell what is new
+      - name: Install Ruff and mypy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pedantic"
+          "$RUNNER_TEMP/pedantic/bin/python" -m pip install --quiet --require-hashes -r pedantic/tools.txt
+      - name: Look for new warnings
+        run: |
+          "$RUNNER_TEMP/pedantic/bin/python" -I pedantic/pedantic.py --python 3.12

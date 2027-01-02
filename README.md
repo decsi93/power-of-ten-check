@@ -1,9 +1,10 @@
 # Power of Ten check
 
-Two GitHub actions that make a change hard to merge:
+Three GitHub actions that make a change hard to merge:
 
 - **Power of Ten** stops changes that break rules 1 to 9 of Gerard J. Holzmann's "The Power of Ten: Rules for
   Developing Safety Critical Code". It reads the code and never runs it.
+- **No new warnings** stops changes that add a warning to Python code (rule 10), and lets old warnings stay.
 - **Planted faults** changes Python code in small ways, one at a time, and fails if the tests miss one.
 
 The paper covers only C. For every other language the rules are an adaptation, not Holzmann's text. Passing this check
@@ -53,6 +54,38 @@ ios/Header.h: file -- one #import, no code
 services of systemd; code inside archives; types, and values that only exist at run time. In a file whose name ends in
 `_test.dart`, `main` may be long, because it is the list of tests.
 
+## No new warnings
+
+```yaml
+- uses: actions/checkout@<commit>
+  with:
+    persist-credentials: false
+    fetch-depth: 2 # the commit before is needed to tell what is new
+- uses: decsi93/power-of-ten-check/pedantic@<commit>
+  with:
+    python: '3.9' # the oldest Python that the code has to run on; this is the default, and the one of macOS
+```
+
+It asks Ruff with every rule and mypy at its strictest about every Python file in git, before and after the change. The
+repository's own settings and comments for these tools don't count, and there are no exceptions: a warning is solved in
+the code.
+
+- A warning that was there before may stay, also when the code moves. A line that is edited counts as new.
+- A function that is too long or too complex may shrink but not grow.
+- Whatever makes mypy skip code is a warning itself: `no_type_check`, and a condition with `sys.platform`,
+  `sys.version_info` or `TYPE_CHECKING`. Only `if TYPE_CHECKING:` without `else` may stay. Instead, use `hasattr`, or give
+  the condition a name first (`LINUX = sys.platform == "linux"`): then mypy reads both sides.
+- If the code cannot be read or a tool crashes, the check fails.
+
+The few rules that are off stand in `pedantic/every-rule.toml` and `pedantic/strict.ini`, each with the reason. Most of
+them contradict another rule. The other ones: new code may call an old function without types (`disallow_untyped_calls`),
+nothing asks for `@override`, which needs Python 3.12, and a package from elsewhere is unknown to mypy, because the check
+doesn't install it. That is also why a class may be based on one from such a package (`disallow_subclassing_any`), and a
+function may have a decorator from one (`disallow_untyped_decorators`).
+
+**What it does not see:** whether the code has the layout of Ruff's formatter, because that cannot be asked of new lines
+only; and a mistake that is added to code that mypy already skipped before the change.
+
 ## Planted faults
 
 ```yaml
@@ -68,10 +101,13 @@ main.py: CHUNK = 65536 -> CHUNK = 65537 -- the size of the pieces doesn't change
 
 ## On your own computer
 
-Python 3.12 or newer, and Node 18 or newer for all languages but Python and batch:
+Python 3.12 or newer, and Node 18 or newer for all languages but Python and batch. The first two checks read the last
+commit, and nothing that isn't committed yet. Planted faults and the tests read the files as they are now.
 
 ```
+python3 -m pip install --require-hashes -r pedantic/tools.txt
 python3 rules/p10.py --base origin/main --new-only '*'
+python3 pedantic/pedantic.py --base origin/main --python 3.12
 python3 faults/faults.py
 python3 -m pytest tests
 ```

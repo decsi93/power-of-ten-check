@@ -91,4 +91,4 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src:ro" -w /src \
             ghcr.io/google/osv-scanner:v2.8.1@sha256:d643fe87a1690564aad3675d994a2b602b03ac8284f54ee832b2222d0c0c2612 \
-            scan source -L requirements.txt:.github/python-tools.txt
+            scan source -L requirements.txt:.github/python-tools.txt -L requirements.txt:pedantic/tools.txt
